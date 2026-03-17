@@ -1,6 +1,8 @@
+#!/usr/bin/env node
+
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { registerAllTools } from './tools';
+import { registerAllTools } from './tools/index';
 
 async function main() {
   const server = new McpServer({

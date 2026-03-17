@@ -9,7 +9,9 @@ const listSvgsSchema = z.object({
 });
 
 export function registerListSvgsTool(server: McpServer): void {
-  server.tool('list-svgs', 'List all SVG files in a directory', listSvgsSchema.shape, async ({ directory }) => {
+  server.tool('list-svgs', 'List all SVG files in a directory', {
+    directory: z.string().describe('Directory to explore'),
+  }, async ({ directory }) => {
     try {
       if (!(await fs.pathExists(directory))) {
         return {

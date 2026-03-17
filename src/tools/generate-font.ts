@@ -20,7 +20,14 @@ export function registerGenerateFontTool(server: McpServer): void {
   server.tool(
     'generate-font-from-svgs',
     'Generate an icon font from SVG files in a directory',
-    generateFontSchema.shape,
+    {
+      directory: z.string().describe('Directory containing SVG files'),
+      fontName: z.string().optional().describe('Font name (default: "IconFont")'),
+      outputDir: z.string().optional().describe('Output directory (default: "./fonts")'),
+      formats: z.array(z.string()).optional().describe('Font formats to generate'),
+      cssPrefix: z.string().optional().describe('CSS class prefix (default: "icon")'),
+      generateTypes: z.boolean().optional().describe('Generate TypeScript types (default: true)'),
+    },
     async ({ directory, fontName = 'IconFont', outputDir = './fonts', formats = ['woff2', 'woff', 'ttf'], cssPrefix = 'icon', generateTypes = true }) => {
       try {
         if (!(await fs.pathExists(directory))) {

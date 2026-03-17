@@ -23,7 +23,15 @@ export function registerExtendFontAdvancedTool(server: McpServer): void {
   server.tool(
     'extend-font-advanced',
     'Add new SVG icons to an existing font by extracting and preserving original glyphs from TTF file',
-    extendFontAdvancedSchema.shape,
+    {
+      existingFontDir: z.string().describe('Directory containing existing font files (.css and .ttf files)'),
+      newSvgDirectory: z.string().describe('Directory containing new SVG files to add'),
+      fontName: z.string().optional().describe('Font name (will be detected from existing files if not provided)'),
+      outputDir: z.string().optional().describe('Output directory (default: same as existing font)'),
+      cssPrefix: z.string().optional().describe('CSS class prefix (will be detected from existing CSS if not provided)'),
+      generateTypes: z.boolean().optional().describe('Generate TypeScript types (default: true)'),
+      preserveMetrics: z.boolean().optional().describe('Preserve original font metrics (default: true)'),
+    },
     async ({ existingFontDir, newSvgDirectory, fontName, outputDir, cssPrefix, generateTypes = true, preserveMetrics = true }) => {
       try {
         if (!(await fs.pathExists(existingFontDir))) {
@@ -48,52 +56,73 @@ export function registerExtendFontAdvancedTool(server: McpServer): void {
           };
         }
 
-        const existingFiles = await fs.readdir(existingFontDir);
-        const cssFile = existingFiles.find((file) => file.endsWith('.css'));
-        const ttfFile = existingFiles.find((file) => file.endsWith('.ttf'));
+        // Detect font name and CSS prefix from existing files
+        let detectedFontName = fontName;
+        let detectedCssPrefix = cssPrefix;
 
-        if (!cssFile) {
+        if (!fontName || !cssPrefix) {
+          const metadata = await detectFontMetadata(existingFontDir);
+          if (!fontName && metadata.fontName) {
+            detectedFontName = metadata.fontName;
+          }
+          if (!cssPrefix && metadata.cssPrefix) {
+            detectedCssPrefix = metadata.cssPrefix;
+          }
+        }
+
+        if (!detectedFontName) {
           return {
             content: [
               {
                 type: 'text',
-                text: `❌ No CSS file found in ${existingFontDir}`,
+                text: '❌ Could not detect font name. Please provide it explicitly.',
               },
             ],
           };
         }
 
-        if (!ttfFile) {
+        if (!detectedCssPrefix) {
+          detectedCssPrefix = 'icon';
+        }
+
+        const fontConfig: FontConfig = {
+          fontName: detectedFontName,
+          outputDir: outputDir || existingFontDir,
+          cssPrefix: detectedCssPrefix,
+          generateTypes,
+        };
+
+        // Extract existing glyphs from TTF
+        const ttfPath = path.join(existingFontDir, `${detectedFontName}.ttf`);
+        const cssPath = path.join(existingFontDir, `${detectedFontName}.css`);
+
+        if (!(await fs.pathExists(ttfPath))) {
           return {
             content: [
               {
                 type: 'text',
-                text: `❌ No TTF file found in ${existingFontDir}. This tool requires the original TTF file to extract glyphs.`,
+                text: `❌ TTF file not found: ${ttfPath}`,
               },
             ],
           };
         }
 
-        const cssPath = path.join(existingFontDir, cssFile);
-        const ttfPath = path.join(existingFontDir, ttfFile);
-
-        if (!fontName) {
-          fontName = path.basename(ttfFile, '.ttf');
+        if (!(await fs.pathExists(cssPath))) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `❌ CSS file not found: ${cssPath}`,
+              },
+            ],
+          };
         }
 
-        if (!outputDir) {
-          outputDir = existingFontDir;
-        }
+        // Extract glyphs from TTF
+        const extractedGlyphs = await extractGlyphsFromTTF(ttfPath);
+        const glyphNameMapping = await mapGlyphNamesWithCSS(cssPath, extractedGlyphs);
 
-        const fontMetadata = await extractGlyphsFromTTF(ttfPath);
-        const mappedGlyphs = await mapGlyphNamesWithCSS(fontMetadata.glyphs, cssPath);
-
-        if (!cssPrefix) {
-          const cssContent = await fs.readFile(cssPath, 'utf8');
-          const prefixMatch = cssContent.match(/\.([\w-]+)-[\w-]+:before/);
-          cssPrefix = prefixMatch ? prefixMatch[1] : 'icon';
-        }
-
+        // Find new SVG files
         const newSvgFiles = await findSvgFiles(newSvgDirectory);
 
         if (newSvgFiles.length === 0) {
@@ -101,119 +130,67 @@ export function registerExtendFontAdvancedTool(server: McpServer): void {
             content: [
               {
                 type: 'text',
-                text: `❌ No SVG files found in ${newSvgDirectory}`,
+                text: '❌ No SVG files found in the new SVG directory',
               },
             ],
           };
         }
 
-        const existingIconNames = mappedGlyphs.map((glyph) => glyph.name);
-        const newIconNames = newSvgFiles.map((file) => path.basename(file, '.svg'));
-        const conflicts = newIconNames.filter((name) => existingIconNames.includes(name));
+        // Check for icon name conflicts
+        const existingIconNames = new Set(Object.keys(glyphNameMapping));
+        const conflictCheck = newSvgFiles.some(file => {
+          const iconName = path.basename(file, '.svg');
+          return existingIconNames.has(iconName);
+        });
 
-        if (conflicts.length > 0) {
+        if (conflictCheck) {
           return {
             content: [
               {
                 type: 'text',
-                text: `❌ Icon name conflicts detected: ${conflicts.join(', ')}. Please rename these SVG files to avoid overwriting existing icons.`,
+                text: '❌ Icon name conflicts detected. Some new SVG files have names that already exist in the font.',
               },
             ],
           };
         }
 
-        await fs.ensureDir(outputDir);
+        // Generate the extended font
+        const result = await generateAdvancedFont(
+          extractedGlyphs,
+          glyphNameMapping,
+          newSvgFiles,
+          fontConfig,
+          preserveMetrics
+        );
 
-        const config: FontConfig = {
-          fontName,
-          formats: ['woff2', 'woff', 'ttf'],
-          cssPrefix,
-          outputDir,
-        };
-
-        const result = await generateAdvancedFont(mappedGlyphs, newSvgFiles, config, fontMetadata);
-        const savedFiles: string[] = [];
-
-        if (result.woff2) {
-          const woff2Path = path.join(outputDir, `${fontName}.woff2`);
-          await fs.writeFile(woff2Path, result.woff2);
-          savedFiles.push(woff2Path);
+        if (!result.success) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `❌ Failed to extend font: ${result.error}`,
+              },
+            ],
+          };
         }
-
-        if (result.woff) {
-          const woffPath = path.join(outputDir, `${fontName}.woff`);
-          await fs.writeFile(woffPath, result.woff);
-          savedFiles.push(woffPath);
-        }
-
-        if (result.ttf) {
-          const ttfPath = path.join(outputDir, `${fontName}.ttf`);
-          await fs.writeFile(ttfPath, result.ttf);
-          savedFiles.push(ttfPath);
-        }
-
-        const allGlyphs = [
-          ...mappedGlyphs,
-          ...newSvgFiles.map((file) => ({
-            metadata: { path: file },
-          })),
-        ];
-
-        const css = generateCSS(config, result.glyphsData || []);
-        const newCssPath = path.join(outputDir, `${fontName}.css`);
-        await fs.writeFile(newCssPath, css);
-        savedFiles.push(newCssPath);
-
-        if (generateTypes && result.glyphsData) {
-          const typescript = generateTypeScript(config, result.glyphsData);
-          const tsPath = path.join(outputDir, `${fontName}.types.ts`);
-          await fs.writeFile(tsPath, typescript);
-          savedFiles.push(tsPath);
-        }
-
-        const totalIconCount = mappedGlyphs.length + newSvgFiles.length;
-
-        const report = `✅ Font extended successfully with preserved glyphs!
-
-📊 Statistics:
-- Original glyphs extracted and preserved: ${mappedGlyphs.length}
-- New SVGs added: ${newSvgFiles.length}
-- Total icons in font: ${totalIconCount}
-- Font metrics preserved: ${preserveMetrics ? '✅' : '❌'}
-- Unicode values preserved: ✅
-
-🔍 Font analysis:
-- Original font family: ${fontMetadata.fontFamily}
-- Units per EM: ${fontMetadata.unitsPerEm}
-- Ascender: ${fontMetadata.ascender}
-- Descender: ${fontMetadata.descender}
-
-📁 Generated files:
-${savedFiles.map((file) => `   • ${file}`).join('\n')}
-
-🔄 Preserved icons (extracted from TTF):
-${existingIconNames
-  .slice(0, 10)
-  .map((name) => `   • ${cssPrefix}-${name}`)
-  .join('\n')}${existingIconNames.length > 10 ? `\n   ... and ${existingIconNames.length - 10} more` : ''}
-
-🆕 New icons added:
-${newIconNames.map((name) => `   • ${cssPrefix}-${name}`).join('\n')}
-
-💡 HTML usage:
-<i class="${cssPrefix} ${cssPrefix}-icon-name"></i>
-
-💡 Import CSS:
-<link rel="stylesheet" href="${outputDir}/${fontName}.css">
-
-✨ All original glyphs have been perfectly preserved from the TTF file!
-⚠️  Existing projects using this font will continue to work without changes.`;
 
         return {
           content: [
             {
               type: 'text',
-              text: report,
+              text: `✅ Font extended successfully!\n\n` +
+                    `📊 Statistics:\n` +
+                    `- Original icons: ${extractedGlyphs.length}\n` +
+                    `- New icons added: ${newSvgFiles.length}\n` +
+                    `- Total icons: ${extractedGlyphs.length + newSvgFiles.length}\n\n` +
+                    `📁 Output directory: ${fontConfig.outputDir}\n` +
+                    `🔤 Font name: ${detectedFontName}\n\n` +
+                    `Generated files:\n` +
+                    `- ${detectedFontName}.css\n` +
+                    `- ${detectedFontName}.ttf\n` +
+                    `- ${detectedFontName}.woff\n` +
+                    `- ${detectedFontName}.woff2\n` +
+                    `${generateTypes ? `- ${detectedFontName}.types.ts\n` : ''}`,
             },
           ],
         };
@@ -222,11 +199,33 @@ ${newIconNames.map((name) => `   • ${cssPrefix}-${name}`).join('\n')}
           content: [
             {
               type: 'text',
-              text: `❌ Error: ${error}`,
+              text: `❌ Error: ${error instanceof Error ? error.message : String(error)}`,
             },
           ],
         };
       }
-    }
+    },
   );
+}
+
+async function detectFontMetadata(dir: string): Promise<FontMetadata> {
+  const files = await fs.readdir(dir);
+  const cssFile = files.find(f => f.endsWith('.css'));
+
+  if (cssFile) {
+    const cssPath = path.join(dir, cssFile);
+    const cssContent = await fs.readFile(cssPath, 'utf-8');
+
+    // Extract font name from @font-face
+    const fontNameMatch = cssContent.match(/font-family:\s*['"]([^'"]+)['"]/);
+    const fontName = fontNameMatch ? fontNameMatch[1] : undefined;
+
+    // Extract CSS prefix
+    const prefixMatch = cssContent.match(/\.([a-zA-Z0-9_-]+):before/);
+    const cssPrefix = prefixMatch ? prefixMatch[1].split('-')[0] : 'icon';
+
+    return { fontName, cssPrefix };
+  }
+
+  return { fontName: undefined, cssPrefix: 'icon' };
 }

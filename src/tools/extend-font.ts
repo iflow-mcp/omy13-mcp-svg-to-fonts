@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { FontConfig, ExistingIcon } from '../types/font.js';
+import { FontConfig, ExistingIcon } from '../types/font';
 import { generateFont } from '../services/font-generator';
 import { findSvgFiles, parseExistingFont } from '../services/file-handler';
 import { generateCSS, generateTypeScript } from '../services/template-generator';
@@ -22,7 +22,15 @@ export function registerExtendFontTool(server: McpServer): void {
   server.tool(
     'extend-existing-font',
     'Add new SVG icons to an existing font while preserving existing icons and unicode values',
-    extendFontSchema.shape,
+    {
+      existingFontDir: z.string().describe('Directory containing existing font files (.css and font files)'),
+      originalSvgDirectory: z.string().describe('Directory containing the original SVG files used to create the existing font'),
+      newSvgDirectory: z.string().describe('Directory containing new SVG files to add'),
+      fontName: z.string().optional().describe('Font name (will be detected from existing files if not provided)'),
+      outputDir: z.string().optional().describe('Output directory (default: same as existing font)'),
+      cssPrefix: z.string().optional().describe('CSS class prefix (will be detected from existing CSS if not provided)'),
+      generateTypes: z.boolean().optional().describe('Generate TypeScript types (default: true)'),
+    },
     async ({ existingFontDir, originalSvgDirectory, newSvgDirectory, fontName, outputDir, cssPrefix, generateTypes = true }) => {
       try {
         if (!(await fs.pathExists(existingFontDir))) {
